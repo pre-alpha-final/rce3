@@ -90,10 +90,11 @@ internal sealed class ConnectionHarness : IAsyncDisposable
     public ConnectionHarness(
         TimeSpan? retryDelay = null,
         StorageJsRuntime? storage = null,
-        int messagePreviewLimit = CommunicationEntry.DefaultPreviewLimit)
+        int messagePreviewLimit = CommunicationEntry.DefaultPreviewLimit,
+        TimeProvider? timeProvider = null)
     {
         Client = new HttpClient(Handler) { Timeout = Timeout.InfiniteTimeSpan };
-        Connection = new FeedConnection(Client, TimeProvider.System, new ConnectionStorage(storage ?? new StorageJsRuntime()),
+        Connection = new FeedConnection(Client, timeProvider ?? TimeProvider.System, new ConnectionStorage(storage ?? new StorageJsRuntime()),
             retryDelay: retryDelay ?? TimeSpan.Zero, messagePreviewLimit: messagePreviewLimit);
     }
 

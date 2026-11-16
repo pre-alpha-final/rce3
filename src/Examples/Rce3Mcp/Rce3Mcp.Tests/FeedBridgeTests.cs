@@ -96,6 +96,36 @@ public sealed class FeedBridgeTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StalledReaderRequestIsCancelledAndRetried(bool resetting)
+    {
+        await using var harness = new BridgeHarness();
+        var poll = await harness.StartAsync();
+        var pending = poll;
+        var deadline = await harness.Time.NextReadDeadlineAsync();
+        Assert.Equal(TimeSpan.FromSeconds(90), deadline.Timeout);
+
+        if (resetting)
+        {
+            poll.Respond(HttpStatusCode.Gone);
+            pending = await harness.Handler.NextAsync();
+            Assert.Equal(poll.Uri.AbsoluteUri + "/reset", pending.Uri.AbsoluteUri);
+            deadline = await harness.Time.NextReadDeadlineAsync();
+            Assert.Equal(TimeSpan.FromSeconds(10), deadline.Timeout);
+        }
+
+        deadline.Expire();
+        await pending.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await harness.Time.ReleaseRetryAsync();
+        var retry = await harness.Handler.NextAsync();
+        Assert.Equal(pending.Uri, retry.Uri);
+        Assert.Contains("timed out", harness.State.Snapshot().LastError);
+        retry.Respond(resetting ? HttpStatusCode.Found : HttpStatusCode.NoContent);
+        Assert.Equal(poll.Uri, (await harness.Handler.NextAsync()).Uri);
+    }
+
+    [Theory]
     [InlineData(408)]
     [InlineData(429)]
     [InlineData(500)]

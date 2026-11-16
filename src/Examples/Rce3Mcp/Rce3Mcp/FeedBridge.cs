@@ -11,6 +11,9 @@ internal sealed class FeedBridge(HttpClient client, FeedConnection connection, R
     TimeProvider timeProvider, ILogger<FeedBridge> logger)
     : BackgroundService
 {
+    private static readonly TimeSpan PollTimeout = TimeSpan.FromSeconds(90);
+    private static readonly TimeSpan ResetTimeout = TimeSpan.FromSeconds(10);
+
     private CancellationToken _stoppingToken;
     private readonly Uri _readerUri = new($"{connection.FeedUri.AbsoluteUri}/{identity.Id:D}");
 
@@ -22,10 +25,12 @@ internal sealed class FeedBridge(HttpClient client, FeedConnection connection, R
         {
             while (!stoppingToken.IsCancellationRequested)
             {
+                using var timeout = new CancellationTokenSource(resetting ? ResetTimeout : PollTimeout, timeProvider);
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, timeout.Token);
                 try
                 {
                     using var request = Request(HttpMethod.Get, resetting ? new Uri($"{_readerUri.AbsoluteUri}/reset") : _readerUri);
-                    using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, stoppingToken);
+                    using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
                     if (resetting && response.StatusCode == HttpStatusCode.Found)
                     {
                         resetting = false;
@@ -40,7 +45,7 @@ internal sealed class FeedBridge(HttpClient client, FeedConnection connection, R
                     }
                     if (!resetting && response.StatusCode == HttpStatusCode.OK)
                     {
-                        var (body, length) = await ReadBodyAsync(response.Content, stoppingToken);
+                        var (body, length) = await ReadBodyAsync(response.Content, deadline.Token);
                         var contentType = response.Content.Headers.NonValidated.TryGetValues("Content-Type", out var values)
                             ? string.Join(", ", values) : "application/octet-stream";
                         history.Add(body, contentType, length);
@@ -65,7 +70,9 @@ internal sealed class FeedBridge(HttpClient client, FeedConnection connection, R
                 catch (Exception exception) when (exception is HttpRequestException or IOException
                     || exception is OperationCanceledException && !stoppingToken.IsCancellationRequested)
                 {
-                    state.Set("retrying", "Feed connection was interrupted. Retrying.");
+                    state.Set("retrying", timeout.IsCancellationRequested
+                        ? $"Feed {(resetting ? "reset" : "poll")} timed out. Retrying."
+                        : "Feed connection was interrupted. Retrying.");
                 }
                 await Task.Delay(TimeSpan.FromSeconds(1), timeProvider, stoppingToken);
             }

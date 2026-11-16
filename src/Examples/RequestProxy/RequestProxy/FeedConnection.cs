@@ -29,6 +29,7 @@ internal sealed record FeedOptions(Uri Uri, string? Authorization)
 internal sealed class FeedConnection(FeedOptions options, Guid readerId, ProxySessions sessions, TimeSpan retryDelay)
     : IDisposable
 {
+    private static readonly TimeSpan PollTimeout = TimeSpan.FromSeconds(90);
     private static readonly TimeSpan FeedWriteTimeout = TimeSpan.FromSeconds(10);
     private readonly Uri _reader = new($"{options.Uri.AbsoluteUri}/{readerId:D}");
     private readonly Uri _reset = new($"{options.Uri.AbsoluteUri}/{readerId:D}/reset");
@@ -64,12 +65,14 @@ internal sealed class FeedConnection(FeedOptions options, Guid readerId, ProxySe
         HttpStatusCode status;
         try
         {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(PollTimeout);
             using var request = CreateRequest(HttpMethod.Get, _reader);
-            using var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
             status = response.StatusCode;
             if (status == HttpStatusCode.OK)
             {
-                var message = await ProxyProtocol.ReadBoundedAsync(response.Content, ProxyProtocol.MaxCommandBytes, cancellationToken);
+                var message = await ProxyProtocol.ReadBoundedAsync(response.Content, ProxyProtocol.MaxCommandBytes, deadline.Token);
                 return message is null ? null : ProxyProtocol.ReadCommand(message);
             }
         }

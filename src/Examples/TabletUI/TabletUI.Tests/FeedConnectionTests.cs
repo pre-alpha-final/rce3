@@ -310,6 +310,35 @@ public sealed class FeedConnectionTests
         Assert.Equal(0, h.Handler.ActiveGets);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Stalled_reader_request_retries_on_the_same_reader(bool resetting)
+    {
+        var time = new ReaderTimeProvider();
+        await using var h = new ConnectionHarness(timeProvider: time);
+        var poll = await h.ReadyAsync();
+        var pending = poll;
+
+        if (resetting)
+        {
+            poll.Reply(HttpStatusCode.Gone);
+            pending = await h.Handler.NextAsync();
+            Assert.Equal(poll.Uri.AbsoluteUri + "/reset", pending.Uri.AbsoluteUri);
+        }
+
+        Assert.Equal(TimeSpan.FromSeconds(90), time.DueTime);
+        time.Expire();
+        await pending.WaitForCancellationAsync();
+        var retry = await h.Handler.NextAsync();
+        Assert.Equal(pending.Uri, retry.Uri);
+        Assert.Contains(h.Connection.Entries, entry => entry.Detail.Contains("timed out", StringComparison.Ordinal));
+
+        retry.Reply(HttpStatusCode.NoContent);
+        Assert.Equal(poll.Uri, (await h.Handler.NextAsync()).Uri);
+        Assert.Equal(1, h.Handler.MaxActiveGets);
+    }
+
     [Fact]
     public async Task Resume_interrupts_existing_loop_without_reset_or_duplicate_polls()
     {
@@ -515,5 +544,29 @@ public sealed class FeedConnectionTests
         (await h.Handler.NextAsync()).Reply(HttpStatusCode.OK, "Message distributed to 0 reader(s)."u8.ToArray());
         Assert.Equal(0, await sending);
         Assert.Equal("Sent", Assert.Single(h.Connection.Entries).Direction);
+    }
+
+    private sealed class ReaderTimeProvider : TimeProvider
+    {
+        private ManualTimer? _timer;
+
+        public TimeSpan DueTime { get; private set; }
+
+        public void Expire() => _timer!.Fire();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            DueTime = dueTime;
+            _timer = new ManualTimer(() => callback(state));
+            return _timer;
+        }
+
+        private sealed class ManualTimer(Action fire) : ITimer
+        {
+            public void Fire() => fire();
+            public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
+            public void Dispose() { }
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
     }
 }

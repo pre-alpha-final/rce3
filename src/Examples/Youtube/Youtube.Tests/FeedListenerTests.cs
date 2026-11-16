@@ -115,6 +115,39 @@ public class FeedListenerTests
         Assert.All(handler.Requests, request => Assert.DoesNotContain("/reset", request.Uri.AbsolutePath));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StalledPollRetriesSameReaderAndHandlesTheNextMessage(bool headersReceived)
+    {
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var time = new PollTimeProvider();
+        var bodyStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new RecordingHandler((requestNumber, _, token) => requestNumber switch
+        {
+            1 when headersReceived => Completed(new(HttpStatusCode.OK) { Content = new StalledContent(bodyStarted) }),
+            1 => new TaskCompletionSource<HttpResponseMessage>().Task.WaitAsync(token),
+            2 => Completed(Response(HttpStatusCode.OK, "youtube: back")),
+            _ => Cancel(cancellation, token)
+        });
+        var commandHandler = new RecordingCommandHandler();
+        using var client = CreateClient(handler);
+        var listener = CreateListener(client, commandHandler, timeProvider: time);
+
+        var running = listener.RunAsync(cancellation.Token);
+        if (headersReceived)
+        {
+            await bodyStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.Single(handler.Requests);
+        time.ExpirePoll();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(3, handler.Requests.Count);
+        Assert.All(handler.Requests, request => Assert.EndsWith(ReaderPathSuffix, request.Uri.AbsolutePath));
+        Assert.Equal(["youtube: back"], commandHandler.Bodies);
+    }
+
     [Fact]
     public async Task AuthorizationFailureIsPermanentAndDoesNotExposeKey()
     {
@@ -193,7 +226,8 @@ public class FeedListenerTests
         IYoutubeCommandHandler commandHandler,
         string? authorization = null,
         TextWriter? error = null,
-        TextWriter? output = null)
+        TextWriter? output = null,
+        TimeProvider? timeProvider = null)
     {
         return new FeedListener(
             client,
@@ -202,7 +236,8 @@ public class FeedListenerTests
             commandHandler,
             TimeSpan.Zero,
             output ?? TextWriter.Null,
-            error ?? TextWriter.Null);
+            error ?? TextWriter.Null,
+            timeProvider);
     }
 
     private static HttpClient CreateClient(HttpMessageHandler handler)
@@ -235,6 +270,46 @@ public class FeedListenerTests
     {
         cancellation.Cancel();
         return Task.FromCanceled<HttpResponseMessage>(requestToken);
+    }
+
+    private sealed class StalledContent(TaskCompletionSource started) : HttpContent
+    {
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+        {
+            started.SetResult();
+            return Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        }
+    }
+
+    private sealed class PollTimeProvider : TimeProvider
+    {
+        private ManualTimer? _timer;
+
+        public void ExpirePoll() => _timer!.Fire();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Assert.Equal(TimeSpan.FromSeconds(90), dueTime);
+            _timer = new ManualTimer(() => callback(state));
+            return _timer;
+        }
+
+        private sealed class ManualTimer(Action fire) : ITimer
+        {
+            public void Fire() => fire();
+            public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
+            public void Dispose() { }
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
     }
 
     private sealed record RequestSnapshot(Uri Uri, string? Authorization);

@@ -35,17 +35,30 @@ internal sealed class RetryTimeProvider : TimeProvider
 {
     private readonly Channel<Action> _retries = Channel.CreateUnbounded<Action>();
     private readonly Channel<Action> _deadlines = Channel.CreateUnbounded<Action>();
+    private readonly Channel<(TimeSpan Timeout, Action Expire)> _readDeadlines =
+        Channel.CreateUnbounded<(TimeSpan, Action)>();
     public override DateTimeOffset GetUtcNow() => new(2026, 11, 5, 12, 0, 0, TimeSpan.Zero);
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
-        var timers = dueTime == TimeSpan.FromSeconds(60) ? _deadlines : _retries;
-        if (timers == _retries) Assert.Equal(TimeSpan.FromSeconds(1), dueTime);
         var timer = new ManualTimer(() => callback(state));
-        timers.Writer.TryWrite(timer.Fire);
+        switch (dueTime.TotalSeconds)
+        {
+            case 1:
+                _retries.Writer.TryWrite(timer.Fire);
+                break;
+            case 60:
+                _deadlines.Writer.TryWrite(timer.Fire);
+                break;
+            default:
+                _readDeadlines.Writer.TryWrite((dueTime, timer.Fire));
+                break;
+        }
         return timer;
     }
     public async Task ReleaseRetryAsync() => (await NextAsync(_retries))();
     public Task<Action> NextDeadlineAsync() => NextAsync(_deadlines);
+    public Task<(TimeSpan Timeout, Action Expire)> NextReadDeadlineAsync() =>
+        _readDeadlines.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
 
     private static Task<Action> NextAsync(Channel<Action> timers) =>
         timers.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));

@@ -12,6 +12,9 @@ internal sealed class FeedListener
 {
     private const string ConnectivityTestMessage = "connectivity test";
 
+    private static readonly TimeSpan PollTimeout = TimeSpan.FromSeconds(90);
+    private static readonly TimeSpan ResetTimeout = TimeSpan.FromSeconds(10);
+
     private readonly HttpClient _client;
     private readonly MudslideOptions _options;
     private readonly INotificationSender _notificationSender;
@@ -57,12 +60,11 @@ internal sealed class FeedListener
 
             try
             {
-                using var response = await SendAsync(_readerUri, cancellationToken);
+                var (status, body) = await PollAsync(cancellationToken);
 
-                if (response.StatusCode == HttpStatusCode.OK)
+                if (body is not null)
                 {
                     _output.WriteLine("Feed message received.");
-                    var body = await response.Content.ReadAsByteArrayAsync(cancellationToken);
                     if (NotificationMessage.TryParse(body, out var notification))
                     {
                         _output.WriteLine("Notification accepted; invoking Mudslide.");
@@ -77,26 +79,26 @@ internal sealed class FeedListener
                     continue;
                 }
 
-                if (response.StatusCode == HttpStatusCode.NoContent)
+                if (status == HttpStatusCode.NoContent)
                 {
                     continue;
                 }
 
-                if (response.StatusCode == HttpStatusCode.Gone)
+                if (status == HttpStatusCode.Gone)
                 {
                     _error.WriteLine("Reader became unusable; resetting it.");
                     await ResetUntilReadyAsync(cancellationToken);
                     continue;
                 }
 
-                if (IsTransient(response.StatusCode))
+                if (IsTransient(status))
                 {
-                    _error.WriteLine($"Feed returned HTTP {(int)response.StatusCode}; retrying.");
+                    _error.WriteLine($"Feed returned HTTP {(int)status}; retrying.");
                     await DelayBeforeRetryAsync(cancellationToken);
                     continue;
                 }
 
-                throw new FeedProtocolException(response.StatusCode, "poll");
+                throw new FeedProtocolException(status, "poll");
             }
             catch (HttpRequestException)
             {
@@ -110,10 +112,21 @@ internal sealed class FeedListener
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                _error.WriteLine("Feed request was interrupted; retrying.");
+                _error.WriteLine("Feed poll timed out or was interrupted; retrying.");
                 await DelayBeforeRetryAsync(cancellationToken);
             }
         }
+    }
+
+    private async Task<(HttpStatusCode Status, byte[]? Body)> PollAsync(CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(PollTimeout);
+        using var response = await SendAsync(_readerUri, deadline.Token);
+        var body = response.StatusCode == HttpStatusCode.OK
+            ? await response.Content.ReadAsByteArrayAsync(deadline.Token)
+            : null;
+        return (response.StatusCode, body);
     }
 
     private async Task ResetUntilReadyAsync(CancellationToken cancellationToken)
@@ -126,7 +139,9 @@ internal sealed class FeedListener
 
             try
             {
-                using var response = await SendAsync(_resetUri, cancellationToken);
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                deadline.CancelAfter(ResetTimeout);
+                using var response = await SendAsync(_resetUri, deadline.Token);
                 if (response.StatusCode == HttpStatusCode.Found)
                 {
                     _output.WriteLine("Reader ready; polling for messages.");
@@ -154,7 +169,7 @@ internal sealed class FeedListener
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                _error.WriteLine("Reader reset was interrupted; retrying.");
+                _error.WriteLine("Reader reset timed out or was interrupted; retrying.");
                 await DelayBeforeRetryAsync(cancellationToken);
             }
         }

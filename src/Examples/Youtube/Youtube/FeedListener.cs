@@ -10,10 +10,14 @@ internal sealed class FeedProtocolException(HttpStatusCode statusCode, string op
 
 internal sealed class FeedListener
 {
+    private static readonly TimeSpan PollTimeout = TimeSpan.FromSeconds(90);
+    private static readonly TimeSpan ResetTimeout = TimeSpan.FromSeconds(10);
+
     private readonly HttpClient _client;
     private readonly YoutubeOptions _options;
     private readonly IYoutubeCommandHandler _commandHandler;
     private readonly TimeSpan _retryDelay;
+    private readonly TimeProvider _timeProvider;
     private readonly TextWriter _output;
     private readonly TextWriter _error;
     private readonly Uri _readerUri;
@@ -26,12 +30,14 @@ internal sealed class FeedListener
         IYoutubeCommandHandler commandHandler,
         TimeSpan retryDelay,
         TextWriter output,
-        TextWriter error)
+        TextWriter error,
+        TimeProvider? timeProvider = null)
     {
         _client = client;
         _options = options;
         _commandHandler = commandHandler;
         _retryDelay = retryDelay;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _output = output;
         _error = error;
         _readerUri = new Uri($"{options.FeedUri.AbsoluteUri}/{readerId:D}", UriKind.Absolute);
@@ -50,36 +56,35 @@ internal sealed class FeedListener
 
             try
             {
-                using var response = await SendAsync(_readerUri, cancellationToken);
+                var (status, body) = await PollAsync(cancellationToken);
 
-                if (response.StatusCode == HttpStatusCode.OK)
+                if (body is not null)
                 {
                     _output.WriteLine("Feed message received.");
-                    var body = await response.Content.ReadAsByteArrayAsync(cancellationToken);
                     await _commandHandler.HandleAsync(body, cancellationToken);
                     continue;
                 }
 
-                if (response.StatusCode == HttpStatusCode.NoContent)
+                if (status == HttpStatusCode.NoContent)
                 {
                     continue;
                 }
 
-                if (response.StatusCode == HttpStatusCode.Gone)
+                if (status == HttpStatusCode.Gone)
                 {
                     _error.WriteLine("Reader became unusable; resetting it.");
                     await ResetUntilReadyAsync(cancellationToken);
                     continue;
                 }
 
-                if (IsTransient(response.StatusCode))
+                if (IsTransient(status))
                 {
-                    _error.WriteLine($"Feed returned HTTP {(int)response.StatusCode}; retrying.");
+                    _error.WriteLine($"Feed returned HTTP {(int)status}; retrying.");
                     await DelayBeforeRetryAsync(cancellationToken);
                     continue;
                 }
 
-                throw new FeedProtocolException(response.StatusCode, "poll");
+                throw new FeedProtocolException(status, "poll");
             }
             catch (HttpRequestException)
             {
@@ -93,10 +98,21 @@ internal sealed class FeedListener
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                _error.WriteLine("Feed request was interrupted; retrying.");
+                _error.WriteLine("Feed poll timed out or was interrupted; retrying.");
                 await DelayBeforeRetryAsync(cancellationToken);
             }
         }
+    }
+
+    private async Task<(HttpStatusCode Status, byte[]? Body)> PollAsync(CancellationToken cancellationToken)
+    {
+        using var timeout = new CancellationTokenSource(PollTimeout, _timeProvider);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+        using var response = await SendAsync(_readerUri, deadline.Token);
+        var body = response.StatusCode == HttpStatusCode.OK
+            ? await response.Content.ReadAsByteArrayAsync(deadline.Token)
+            : null;
+        return (response.StatusCode, body);
     }
 
     private async Task ResetUntilReadyAsync(CancellationToken cancellationToken)
@@ -109,7 +125,9 @@ internal sealed class FeedListener
 
             try
             {
-                using var response = await SendAsync(_resetUri, cancellationToken);
+                using var timeout = new CancellationTokenSource(ResetTimeout, _timeProvider);
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+                using var response = await SendAsync(_resetUri, deadline.Token);
                 if (response.StatusCode == HttpStatusCode.Found)
                 {
                     _output.WriteLine("Reader ready; polling for messages.");
@@ -137,7 +155,7 @@ internal sealed class FeedListener
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                _error.WriteLine("Reader reset was interrupted; retrying.");
+                _error.WriteLine("Reader reset timed out or was interrupted; retrying.");
                 await DelayBeforeRetryAsync(cancellationToken);
             }
         }

@@ -15,6 +15,7 @@ public sealed class FeedConnection(
     : IAsyncDisposable
 {
     public const int LogLimit = 200;
+    private static readonly TimeSpan PollTimeout = TimeSpan.FromSeconds(90);
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private readonly List<CommunicationEntry> _entries = [];
     private Session? _session;
@@ -210,13 +211,16 @@ public sealed class FeedConnection(
                 // Treat an active request as connected unless it reports a failure.
                 session.Ready = true;
                 SetStatus("Connected");
-                using var response = await client.SendAsync(request, interruption.Token);
+                // The browser follows the reset redirect into a long poll.
+                using var timeout = new CancellationTokenSource(PollTimeout, timeProvider);
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(interruption.Token, timeout.Token);
+                using var response = await client.SendAsync(request, deadline.Token);
                 if (response.StatusCode is HttpStatusCode.OK or HttpStatusCode.NoContent
                     || (reset && response.StatusCode == HttpStatusCode.Found))
                 {
                     if (response.StatusCode == HttpStatusCode.OK)
                     {
-                        var bytes = await response.Content.ReadAsByteArrayAsync(interruption.Token);
+                        var bytes = await response.Content.ReadAsByteArrayAsync(deadline.Token);
                         var contentType = response.Content.Headers.TryGetValues("Content-Type", out var values)
                             ? string.Join(", ", values) : "application/octet-stream";
                         Add(session, "Received", $"{bytes.Length} bytes", contentType, bytes);
@@ -263,7 +267,7 @@ public sealed class FeedConnection(
             catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException)
             {
                 session.Ready = false;
-                Add(session, "Error", "Feed request failed. Check network, HTTPS, and CORS; retrying.");
+                Add(session, "Error", "Feed request timed out or failed. Check network, HTTPS, and CORS; retrying.");
                 try
                 {
                     await RetryAsync(++failures, interruption.Token);
