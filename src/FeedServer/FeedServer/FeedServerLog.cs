@@ -73,4 +73,16 @@ internal static partial class FeedServerLog
 
     [LoggerMessage(20, LogLevel.Information, "Killed {ReaderCount} reader queue(s) for feed {FeedId}.")]
     public static partial void ReaderQueuesKilled(ILogger logger, Guid feedId, int readerCount);
+
+    [LoggerMessage(21, LogLevel.Warning, AzureKicker.UrlEnvironmentVariable + " must be an absolute HTTP or HTTPS URL. Azure kicker is disabled.")]
+    public static partial void InvalidAzureKickerUrl(ILogger logger);
+
+    [LoggerMessage(22, LogLevel.Warning, "Azure kicker received HTTP {StatusCode}.")]
+    public static partial void AzureKickerUnsuccessfulStatus(ILogger logger, int statusCode);
+
+    [LoggerMessage(23, LogLevel.Warning, "Azure kicker request failed with {RequestError}.")]
+    public static partial void AzureKickerRequestFailed(ILogger logger, HttpRequestError requestError);
+
+    [LoggerMessage(24, LogLevel.Warning, "Azure kicker request timed out.")]
+    public static partial void AzureKickerTimedOut(ILogger logger);
 }

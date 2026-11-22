@@ -20,6 +20,26 @@ public class Program
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<FeedStore>();
         builder.Services.AddHostedService<FeedExpirationService>();
+
+        var configuredKickerUrl = Environment.GetEnvironmentVariable(AzureKicker.UrlEnvironmentVariable);
+        var kickerUrl = ParseKickerUrl(configuredKickerUrl);
+        if (kickerUrl is not null)
+        {
+            builder.Services.AddHttpClient(nameof(AzureKicker), client => client.Timeout = TimeSpan.FromSeconds(30))
+                .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+                {
+                    AllowAutoRedirect = true,
+                    UseCookies = false
+                })
+                .RemoveAllLoggers();
+            builder.Services.AddHostedService(services => new AzureKicker(
+                kickerUrl,
+                services.GetRequiredService<IHttpClientFactory>(),
+                services.GetRequiredService<IHostApplicationLifetime>(),
+                services.GetRequiredService<TimeProvider>(),
+                services.GetRequiredService<ILogger<AzureKicker>>()));
+        }
+
         builder.Services.AddResponseCompression(options =>
         {
             options.Providers.Add<GzipCompressionProvider>();
@@ -48,6 +68,10 @@ public class Program
         }
 
         var app = builder.Build();
+        if (kickerUrl is null && !string.IsNullOrWhiteSpace(configuredKickerUrl))
+        {
+            FeedServerLog.InvalidAzureKickerUrl(app.Logger);
+        }
 
         app.UseRouting();
         app.UseCors();
@@ -56,6 +80,15 @@ public class Program
         FeedEndpoints.Map(app);
 
         app.Run();
+    }
+
+    private static Uri? ParseKickerUrl(string? value)
+    {
+        return Uri.TryCreate(value?.Trim(), UriKind.Absolute, out var url)
+            && url.Scheme is "http" or "https"
+            && url.IsWellFormedOriginalString()
+            ? url
+            : null;
     }
 
     private static bool HasConfiguredUrls(ConfigurationManager configuration)
