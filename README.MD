@@ -49,6 +49,8 @@ Root, help, and admin requests ignore Authorization and leave feed state unchang
 - `413 Payload Too Large`: the uploaded body exceeds the transfer limit, including an unknown-length upload.
 - `415 Unsupported Media Type`: unsupported, blank, or stacked `Content-Encoding` values.
 
+FeedServer accepts uploads up to 10 MiB (10,485,760 bytes) by default. The transfer limit is measured before gzip decoding and can be set with `FeedServer__MaxMessageSizeBytes`.
+
 An overflow makes that reader unusable and its queued messages unavailable. It does not affect other readers. The overflow-causing message is not accepted by that reader.
 
 ## Browser debug client

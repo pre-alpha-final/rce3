@@ -647,7 +647,6 @@ public class FeedEndpointTests
                 {
                     ["FeedServer:PollTimeout"] = "00:00:00.250",
                     ["FeedServer:FeedTtl"] = "1.00:00:00",
-                    ["FeedServer:MaxMessageSizeBytes"] = "1048576",
                     ["FeedServer:MaxQueuedMessagesPerReader"] = "1024"
                 };
 

@@ -13,7 +13,7 @@ public sealed class FeedServerOptions
 
     public TimeSpan FeedTtl { get; init; } = TimeSpan.FromHours(24);
 
-    public long MaxMessageSizeBytes { get; init; } = 1024 * 1024;
+    public long MaxMessageSizeBytes { get; init; } = 10 * 1024 * 1024;
 
     public int MaxQueuedMessagesPerReader { get; init; } = 1024;
 

@@ -38,8 +38,13 @@ public sealed class ProtocolTests
     {
         const string url = "https://example.test/a";
         var prefix = $"requestproxy_response: {url}\n";
-        var reply = ProxyProtocol.Reply(url, new { body = new string('\n', ProxyProtocol.MaxReplyBytes / 2) });
-        Assert.True(reply.Length < ProxyProtocol.MaxReplyBytes);
+        const int limit = 10 * 1024 * 1024;
+        var overhead = ProxyProtocol.Reply(url, new { body = "\n" }).Length;
+        var body = "\n" + new string('a', limit - overhead);
+        Assert.Equal(limit, ProxyProtocol.Reply(url, new { body }).Length);
+
+        var reply = ProxyProtocol.Reply(url, new { body = body + "a" });
+        Assert.True(reply.Length < limit);
         var text = Encoding.UTF8.GetString(reply);
         Assert.StartsWith(prefix, text);
         using var json = JsonDocument.Parse(text[prefix.Length..]);

@@ -58,7 +58,7 @@ Options bind from the `FeedServer` section and are validated at startup:
 - `Port`: `5137`, range 1-65535.
 - `PollTimeout`: `00:00:30`, positive.
 - `FeedTtl`: `1.00:00:00`, positive.
-- `MaxMessageSizeBytes`: `1048576`, range 1 through `int.MaxValue`.
+- `MaxMessageSizeBytes`: `10485760`, range 1 through `int.MaxValue`.
 - `MaxQueuedMessagesPerReader`: `1024`, positive.
 - `RequestHeadersTimeout`: `00:00:30`, positive.
 - `MinRequestBodyDataRateBytesPerSecond`: `240`, positive.

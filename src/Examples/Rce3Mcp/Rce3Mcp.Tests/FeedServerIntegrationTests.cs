@@ -1,5 +1,6 @@
 using System.Net;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Threading.Channels;
 using FeedServer;
 using Microsoft.AspNetCore.Hosting;
@@ -78,7 +79,7 @@ public sealed class FeedServerIntegrationTests
     }
 
     [Fact]
-    public async Task RequestProxyRoundTripUsesTheRealFeedAndRetainsCommandAndReplyInMcpHistory()
+    public async Task RequestProxyRoundTripAcceptsTheDefaultReplyLimitAndRetainsCommandAndReplyInMcpHistory()
     {
         const string target = "https://target.example/api?query=%2F";
         const string authorization = "raw integration test key";
@@ -107,13 +108,23 @@ public sealed class FeedServerIntegrationTests
             break;
         }
 
-        var reply = RequestProxyTests.HttpReply(target, 404, "actual target response");
-        using var posted = await feedClient.PostAsync(feed, new StringContent(reply), deadline.Token);
+        const int limit = 10 * 1024 * 1024;
+        var emptyReply = RequestProxyTests.HttpReply(target, 404, "");
+        var body = new string('a', limit - Encoding.UTF8.GetByteCount(emptyReply));
+        var reply = RequestProxyTests.HttpReply(target, 404, body);
+        Assert.Equal(limit, Encoding.UTF8.GetByteCount(reply));
+
+        using var oversizedContent = new StringContent(reply + " ");
+        using var oversized = await feedClient.PostAsync(feed, oversizedContent, deadline.Token);
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, oversized.StatusCode);
+
+        using var content = new StringContent(reply);
+        using var posted = await feedClient.PostAsync(feed, content, deadline.Token);
         Assert.Equal(HttpStatusCode.OK, posted.StatusCode);
         var result = await call;
         Assert.False(result.IsError);
         Assert.Equal(404, result.StructuredContent!.Value.GetProperty("status").GetInt32());
-        Assert.Equal("actual target response", result.StructuredContent.Value.GetProperty("body").GetString());
+        Assert.Equal(body, result.StructuredContent.Value.GetProperty("body").GetString());
 
         var history = await mcp.CallToolAsync("get_messages", cancellationToken: deadline.Token);
         Assert.Equal(new[] { command, reply }, history.StructuredContent!.Value.GetProperty("messages")

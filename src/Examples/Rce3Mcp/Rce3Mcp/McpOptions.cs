@@ -3,8 +3,8 @@ namespace Rce3Mcp;
 internal sealed class McpOptions
 {
     public int HistoryCapacity { get; init; } = 100;
-    public long MaxHistoryBytes { get; init; } = 8 * 1024 * 1024;
-    public int MaxMessageSizeBytes { get; init; } = 1024 * 1024;
+    public long MaxHistoryBytes { get; init; } = 16 * 1024 * 1024;
+    public int MaxMessageSizeBytes { get; init; } = 10 * 1024 * 1024;
 
     public static McpOptions Load(IConfiguration configuration)
     {

@@ -9,7 +9,7 @@ internal static class ProxyProtocol
     private static readonly byte[] CommandPrefix = "requestproxy: "u8.ToArray();
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     internal const int MaxCommandBytes = 64 * 1024;
-    internal const int MaxReplyBytes = 1024 * 1024;
+    internal const int MaxReplyBytes = 10 * 1024 * 1024;
 
     public static string? ReadCommand(byte[] message)
     {

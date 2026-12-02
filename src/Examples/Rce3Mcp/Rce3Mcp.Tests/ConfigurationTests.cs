@@ -46,8 +46,8 @@ public sealed class ConfigurationTests
     {
         var defaults = McpOptions.Load(Config());
         Assert.Equal(100, defaults.HistoryCapacity);
-        Assert.Equal(8 * 1024 * 1024, defaults.MaxHistoryBytes);
-        Assert.Equal(1024 * 1024, defaults.MaxMessageSizeBytes);
+        Assert.Equal(16 * 1024 * 1024, defaults.MaxHistoryBytes);
+        Assert.Equal(10 * 1024 * 1024, defaults.MaxMessageSizeBytes);
         var options = McpOptions.Load(Config(("Rce3Mcp:HistoryCapacity", "5"), ("Rce3Mcp:MaxHistoryBytes", "20"), ("Rce3Mcp:MaxMessageSizeBytes", "10")));
         Assert.Equal(5, options.HistoryCapacity);
         Assert.Equal(20, options.MaxHistoryBytes);
