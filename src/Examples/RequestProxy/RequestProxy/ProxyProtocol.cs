@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 
@@ -9,7 +10,8 @@ internal static class ProxyProtocol
     private static readonly byte[] CommandPrefix = "requestproxy: "u8.ToArray();
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     internal const int MaxCommandBytes = 64 * 1024;
-    internal const int MaxReplyBytes = 10 * 1024 * 1024;
+    internal const int MaxReplyTransferBytes = 10 * 1024 * 1024;
+    internal const int MaxDecodedReplyBytes = 64 * 1024 * 1024;
 
     public static string? ReadCommand(byte[] message)
     {
@@ -45,16 +47,35 @@ internal static class ProxyProtocol
         return false;
     }
 
-    public static byte[] Reply(string url, object result)
+    public static async Task<ByteArrayContent> CreateReplyContentAsync(
+        string url, object result, CancellationToken cancellationToken)
     {
         var prefix = Encoding.UTF8.GetBytes($"requestproxy_response: {url}\n");
         var json = JsonSerializer.SerializeToUtf8Bytes(result);
-        if (prefix.Length + json.Length > MaxReplyBytes)
+        var decodedLength = prefix.Length + (long)json.Length;
+        if (decodedLength <= MaxDecodedReplyBytes)
         {
-            json = JsonSerializer.SerializeToUtf8Bytes(TooLarge());
+            using var compressed = new MemoryStream();
+            await using (var gzip = new GZipStream(compressed, CompressionLevel.Fastest, leaveOpen: true))
+            {
+                await gzip.WriteAsync(prefix, cancellationToken);
+                await gzip.WriteAsync(json, cancellationToken);
+            }
+
+            if (compressed.Length < decodedLength && compressed.Length <= MaxReplyTransferBytes)
+            {
+                var content = new ByteArrayContent(compressed.GetBuffer(), 0, (int)compressed.Length);
+                content.Headers.ContentEncoding.Add("gzip");
+                return content;
+            }
+
+            if (decodedLength <= MaxReplyTransferBytes)
+            {
+                return new ByteArrayContent([.. prefix, .. json]);
+            }
         }
 
-        return [.. prefix, .. json];
+        return new ByteArrayContent([.. prefix, .. JsonSerializer.SerializeToUtf8Bytes(TooLarge())]);
     }
 
     public static object Error(string name, string message) => new { error = new { name, message } };

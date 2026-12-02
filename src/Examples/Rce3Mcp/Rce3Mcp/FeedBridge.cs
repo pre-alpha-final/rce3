@@ -48,7 +48,7 @@ internal sealed class FeedBridge(HttpClient client, FeedConnection connection, R
                         var (body, length) = await ReadBodyAsync(response.Content, deadline.Token);
                         var contentType = response.Content.Headers.NonValidated.TryGetValues("Content-Type", out var values)
                             ? string.Join(", ", values) : "application/octet-stream";
-                        history.Add(body, contentType, length);
+                        history.Add(body?.LongLength > options.MaxHistoryBytes ? null : body, contentType, length);
                         requestProxy.Receive(body);
                         state.PollSucceeded(receivedMessage: true);
                         continue;
@@ -146,15 +146,33 @@ internal sealed class FeedBridge(HttpClient client, FeedConnection connection, R
     private async Task<(byte[]? Body, long? Length)> ReadBodyAsync(HttpContent content, CancellationToken cancellationToken)
     {
         var declared = content.Headers.ContentLength;
-        if (declared > options.MaxMessageSizeBytes) return (null, declared);
+        var limit = options.MaxMessageSizeBytes;
+        var prefix = declared is null || declared > limit ? requestProxy.GetPendingReplyPrefix() : default;
+        var replyLimit = prefix.IsEmpty ? limit : Math.Max(limit, RequestProxyRequests.MaxDecodedReplyBytes);
+        if (declared > replyLimit) return (null, declared);
+
         using var stream = await content.ReadAsStreamAsync(cancellationToken);
         using var body = new MemoryStream();
-        var buffer = new byte[Math.Min(options.MaxMessageSizeBytes, 8192)];
+        var buffer = new byte[Math.Max(prefix.Length, Math.Min(limit, 8192))];
+
+        if (!prefix.IsEmpty)
+        {
+            var read = await stream.ReadAtLeastAsync(buffer.AsMemory(0, prefix.Length), prefix.Length,
+                throwOnEndOfStream: false, cancellationToken);
+            if (buffer.AsSpan(0, read).SequenceEqual(prefix.Span))
+            {
+                limit = replyLimit;
+            }
+
+            if (read > limit || declared > limit) return (null, declared);
+            body.Write(buffer, 0, read);
+        }
+
         while (true)
         {
-            var count = await stream.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, options.MaxMessageSizeBytes - body.Length + 1)), cancellationToken);
+            var count = await stream.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, limit - body.Length + 1)), cancellationToken);
             if (count == 0) return (body.ToArray(), body.Length);
-            if (body.Length + count > options.MaxMessageSizeBytes) return (null, declared);
+            if (body.Length + count > limit) return (null, declared);
             body.Write(buffer, 0, count);
         }
     }

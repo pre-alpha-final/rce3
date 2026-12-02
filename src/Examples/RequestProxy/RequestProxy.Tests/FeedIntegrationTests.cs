@@ -29,6 +29,7 @@ public sealed class FeedIntegrationTests
         var token = deadline.Token;
         await using var files = new TestDirectory();
         var observed = new ConcurrentQueue<string>();
+        var largeBody = new string('x', 11 * 1024 * 1024);
         var holdStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var target = await LoopbackTarget.StartAsync(async context =>
@@ -40,7 +41,12 @@ public sealed class FeedIntegrationTests
                 await releaseHold.Task.WaitAsync(context.RequestAborted);
             }
 
-            await context.Response.WriteAsync(context.Request.Headers.Authorization.ToString());
+            var capturedAuthorization = context.Request.Headers.Authorization.ToString();
+            await context.Response.WriteAsync(capturedAuthorization);
+            if (context.Request.Path == "/first")
+            {
+                await context.Response.WriteAsync(largeBody);
+            }
         }, token);
 
         using var factory = CreateFeed();
@@ -75,7 +81,7 @@ public sealed class FeedIntegrationTests
         await using var primary = RunningProxy.Start(executable, feed.AbsoluteUri, authorization, files.Path, [firstHar]);
         await primary.WaitForLinesAsync(token, "Reader ready.");
 
-        await RequestAndAssertReplyAsync(client, feed, observer, target.Url + "/first", "Bearer original", token);
+        await RequestAndAssertReplyAsync(client, feed, observer, target.Url + "/first", "Bearer original" + largeBody, token);
         Assert.Equal(readerId.ToString("D"), await File.ReadAllTextAsync(readerFile, token));
         Assert.Equal(new[] { "/first" }, observed);
 

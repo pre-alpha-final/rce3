@@ -34,18 +34,16 @@ public sealed class ProtocolTests
     }
 
     [Fact]
-    public void ReplyLimitIncludesEscapedJsonAndTheCorrelationLine()
+    public async Task ReplyExceedingTheTransferLimitAfterGzipReturnsAnError()
     {
         const string url = "https://example.test/a";
         var prefix = $"requestproxy_response: {url}\n";
-        const int limit = 10 * 1024 * 1024;
-        var overhead = ProxyProtocol.Reply(url, new { body = "\n" }).Length;
-        var body = "\n" + new string('a', limit - overhead);
-        Assert.Equal(limit, ProxyProtocol.Reply(url, new { body }).Length);
+        const string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        var body = new string(new Random(23).GetItems(alphabet.AsSpan(), 16 * 1024 * 1024));
 
-        var reply = ProxyProtocol.Reply(url, new { body = body + "a" });
-        Assert.True(reply.Length < limit);
-        var text = Encoding.UTF8.GetString(reply);
+        using var content = await ProxyProtocol.CreateReplyContentAsync(url, new { body }, CancellationToken.None);
+        Assert.Empty(content.Headers.ContentEncoding);
+        var text = await content.ReadAsStringAsync();
         Assert.StartsWith(prefix, text);
         using var json = JsonDocument.Parse(text[prefix.Length..]);
         Assert.Equal("ResponseTooLarge", json.RootElement.GetProperty("error").GetProperty("name").GetString());

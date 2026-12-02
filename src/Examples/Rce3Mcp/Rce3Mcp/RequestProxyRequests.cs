@@ -7,6 +7,7 @@ internal sealed class RequestProxyRequests(BridgeState state, McpOptions options
 {
     private const string CommandPrefix = "requestproxy: ";
     private const int MaxCommandBytes = 64 * 1024;
+    internal const int MaxDecodedReplyBytes = 64 * 1024 * 1024;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private readonly SemaphoreSlim _serial = new(1, 1);
     private readonly object _gate = new();
@@ -90,6 +91,11 @@ internal sealed class RequestProxyRequests(BridgeState state, McpOptions options
         }
     }
 
+    public ReadOnlyMemory<byte> GetPendingReplyPrefix()
+    {
+        lock (_gate) return _pending?.Prefix ?? default;
+    }
+
     public void Receive(byte[]? body)
     {
         if (body is null) return;
@@ -103,7 +109,7 @@ internal sealed class RequestProxyRequests(BridgeState state, McpOptions options
 
     private sealed class PendingResponse(string url)
     {
-        private readonly byte[] _prefix = StrictUtf8.GetBytes($"requestproxy_response: {url}\n");
+        public ReadOnlyMemory<byte> Prefix { get; } = StrictUtf8.GetBytes($"requestproxy_response: {url}\n");
         private long _errors;
         private long _timeouts;
         private long _malformed;
@@ -115,10 +121,10 @@ internal sealed class RequestProxyRequests(BridgeState state, McpOptions options
 
         public void Receive(byte[] body)
         {
-            if (Response.Task.IsCompleted || !body.AsSpan().StartsWith(_prefix)) return;
+            if (Response.Task.IsCompleted || !body.AsSpan().StartsWith(Prefix.Span)) return;
             try
             {
-                var payload = body.AsMemory(_prefix.Length);
+                var payload = body.AsMemory(Prefix.Length);
                 StrictUtf8.GetCharCount(payload.Span);
                 using var document = JsonDocument.Parse(payload);
                 var json = document.RootElement;

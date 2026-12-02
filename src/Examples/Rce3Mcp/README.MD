@@ -80,7 +80,7 @@ Results contain `status`, `statusText`, `ok`, `headers` with arrays of values, a
 
 Calls are serialized across MCP clients. Each call has 60 seconds for queueing, bridge readiness, publication, and reply matching. Proxy errors such as `OriginNotImported` and `TimeoutError` leave the tool waiting for another proxy's HTTP response. If no valid response arrives before the deadline, the tool reports counts of matching errors, target timeouts, and malformed replies. Cancellation, reader reset, permanent feed failure, and shutdown end the active call. A dispatched GET may continue after the tool ends. The bridge publishes each command once.
 
-Commands and replies remain visible in feed history. The command must fit both the proxy's 64 KiB command limit and the bridge's `MaxMessageSizeBytes`. The complete reply, including the URL line and JSON, is capped at 10 MiB by RequestProxy and must also fit the FeedServer upload and bridge receive limits. Replies above the bridge receive limit appear in history with the body omitted and cannot be matched.
+Commands and replies remain visible in feed history. The command must fit both the proxy's 64 KiB command limit and the bridge's `MaxMessageSizeBytes`. Request Proxy gzips replies when it reduces the upload size. The 10 MiB feed upload limit applies to the bytes uploaded. The bridge can read up to 64 MiB of decoded data for a matching reply with the default settings. Replies that exceed the history byte budget appear in history with the body omitted.
 
 ## History and cursors
 
@@ -110,7 +110,7 @@ The `Rce3Mcp` configuration section accepts positive integer settings:
 | --- | --- | --- |
 | `HistoryCapacity` | 100 | Maximum retained entries, including metadata-only entries. |
 | `MaxHistoryBytes` | 16777216 (16 MiB) | Maximum retained raw body bytes. Oldest entries are evicted first. |
-| `MaxMessageSizeBytes` | 10485760 (10 MiB) | Maximum decoded send body or retained receive body. |
+| `MaxMessageSizeBytes` | 10485760 (10 MiB) | Maximum decoded send body or ordinary received body. Matching Request Proxy replies have a separate 64 MiB allowance. |
 
 `MaxHistoryBytes` must be at least `MaxMessageSizeBytes`. Raw-body limits exclude text/Base64 encoding and JSON metadata overhead. Environment overrides use the standard double underscore separator, for example `Rce3Mcp__HistoryCapacity=50`, `Rce3Mcp__MaxHistoryBytes=16777216`, and `Rce3Mcp__MaxMessageSizeBytes=10485760`.
 

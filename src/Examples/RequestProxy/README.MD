@@ -39,7 +39,7 @@ requestproxy_response: https://example.com/api/profile
 
 The first target response is returned, including HTTP errors and redirects with their `Location` header. To follow a redirect, send another command for its destination if that origin is loaded. Bodies are UTF-8 text. Invalid URLs, unloaded origins, transport failures, timeouts, and oversized replies use an `error` object with `name` and `message`.
 
-The app accepts commands up to 64 KiB and gives each target GET 10 seconds, including the response body. The decompressed target body and the complete reply each have a 10 MiB (10,485,760 byte) limit. The reply limit includes the URL line, status, headers, and JSON escaping. FeedServer and Rce3Mcp also default to 10 MiB for a complete reply. The app attempts each reply publication once and reports failures in the console.
+The app accepts commands up to 64 KiB and gives each target GET 10 seconds, including the response body. Request Proxy gzips the complete reply, including the URL line and JSON, when gzip makes it smaller. The reply upload limit is 10 MiB (10,485,760 bytes) of the body sent to FeedServer. The decoded target body and the serialized reply before gzip each have a separate 64 MiB limit. The app attempts each reply publication once and reports failures in the console.
 
 Press Ctrl+C to stop. At startup, Request Proxy uses its saved reader ID and resets that queue before polling, discarding commands queued while it was stopped. Drop the HAR files again to restore sessions after a restart.
 

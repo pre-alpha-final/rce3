@@ -55,7 +55,7 @@ internal sealed class FeedConnection(FeedOptions options, Guid readerId, ProxySe
             if (command is not null)
             {
                 var result = await sessions.GetAsync(command, cancellationToken);
-                await PublishAsync(ProxyProtocol.Reply(command, result), cancellationToken);
+                await PublishAsync(command, result, cancellationToken);
             }
         }
     }
@@ -135,14 +135,14 @@ internal sealed class FeedConnection(FeedOptions options, Guid readerId, ProxySe
         }
     }
 
-    private async Task PublishAsync(byte[] body, CancellationToken cancellationToken)
+    private async Task PublishAsync(string url, object result, CancellationToken cancellationToken)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(FeedWriteTimeout);
         try
         {
             using var request = CreateRequest(HttpMethod.Post, options.Uri);
-            request.Content = new ByteArrayContent(body);
+            request.Content = await ProxyProtocol.CreateReplyContentAsync(url, result, deadline.Token);
             request.Content.Headers.ContentType = new MediaTypeHeaderValue("text/plain") { CharSet = "utf-8" };
             using var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
             if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)

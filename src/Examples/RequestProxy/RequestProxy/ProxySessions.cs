@@ -59,7 +59,7 @@ internal sealed class ProxySessions(TimeSpan targetTimeout) : IDisposable
             try
             {
                 using var response = await session.Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
-                var body = await ProxyProtocol.ReadBoundedAsync(response.Content, ProxyProtocol.MaxReplyBytes, deadline.Token);
+                var body = await ProxyProtocol.ReadBoundedAsync(response.Content, ProxyProtocol.MaxDecodedReplyBytes, deadline.Token);
                 if (body is null)
                 {
                     return ProxyProtocol.TooLarge();

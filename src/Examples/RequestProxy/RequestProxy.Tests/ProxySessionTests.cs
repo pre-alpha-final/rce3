@@ -126,7 +126,7 @@ public sealed class ProxySessionTests
             }
             else if (context.Request.Path == "/large")
             {
-                await context.Response.Body.WriteAsync(new byte[ProxyProtocol.MaxReplyBytes + 1], context.RequestAborted);
+                await context.Response.Body.WriteAsync(new byte[ProxyProtocol.MaxDecodedReplyBytes + 1], context.RequestAborted);
             }
             else
             {

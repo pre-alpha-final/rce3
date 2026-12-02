@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -78,8 +79,10 @@ public sealed class FeedServerIntegrationTests
         Assert.Equal(0, status.StructuredContent.Value.GetProperty("resetCount").GetInt64());
     }
 
-    [Fact]
-    public async Task RequestProxyRoundTripAcceptsTheDefaultReplyLimitAndRetainsCommandAndReplyInMcpHistory()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RequestProxyRoundTripAppliesTheLimitToTheUpload(bool gzip)
     {
         const string target = "https://target.example/api?query=%2F";
         const string authorization = "raw integration test key";
@@ -92,7 +95,11 @@ public sealed class FeedServerIntegrationTests
         using var registered = await feedClient.GetAsync(proxyReader, deadline.Token);
         Assert.Equal(HttpStatusCode.NoContent, registered.StatusCode);
 
-        using var upstream = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = Timeout.InfiniteTimeSpan };
+        using var upstream = new HttpClient(new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            AutomaticDecompression = DecompressionMethods.GZip
+        }) { Timeout = Timeout.InfiniteTimeSpan };
         await using var bridge = await HostedBridge.StartAsync(upstream, Guid.NewGuid(), feed.AbsoluteUri, authorization);
         await using var mcp = await bridge.ConnectAsync();
         var call = mcp.CallToolAsync("requestproxy", new Dictionary<string, object?> { ["url"] = target },
@@ -110,15 +117,35 @@ public sealed class FeedServerIntegrationTests
 
         const int limit = 10 * 1024 * 1024;
         var emptyReply = RequestProxyTests.HttpReply(target, 404, "");
-        var body = new string('a', limit - Encoding.UTF8.GetByteCount(emptyReply));
+        var body = new string('a', gzip ? 17 * 1024 * 1024 : limit - Encoding.UTF8.GetByteCount(emptyReply));
         var reply = RequestProxyTests.HttpReply(target, 404, body);
-        Assert.Equal(limit, Encoding.UTF8.GetByteCount(reply));
+        var bytes = Encoding.UTF8.GetBytes(reply);
 
-        using var oversizedContent = new StringContent(reply + " ");
-        using var oversized = await feedClient.PostAsync(feed, oversizedContent, deadline.Token);
-        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, oversized.StatusCode);
+        using var transfer = new MemoryStream();
+        if (gzip)
+        {
+            await using (var compressor = new GZipStream(transfer, CompressionLevel.Fastest, leaveOpen: true))
+            {
+                await compressor.WriteAsync(bytes, deadline.Token);
+            }
+            Assert.True(bytes.Length > limit);
+            Assert.True(transfer.Length < limit);
+        }
+        else
+        {
+            Assert.Equal(limit, bytes.Length);
+            using var oversizedRequest = new HttpRequestMessage(HttpMethod.Post, feed)
+            {
+                Content = new StringContent(reply + " "),
+                Headers = { ExpectContinue = true, ConnectionClose = true }
+            };
+            using var oversized = await feedClient.SendAsync(oversizedRequest, deadline.Token);
+            Assert.Equal(HttpStatusCode.RequestEntityTooLarge, oversized.StatusCode);
+        }
 
-        using var content = new StringContent(reply);
+        using var content = new ByteArrayContent(gzip ? transfer.ToArray() : bytes);
+        content.Headers.ContentType = new("text/plain") { CharSet = "utf-8" };
+        if (gzip) content.Headers.ContentEncoding.Add("gzip");
         using var posted = await feedClient.PostAsync(feed, content, deadline.Token);
         Assert.Equal(HttpStatusCode.OK, posted.StatusCode);
         var result = await call;
@@ -127,8 +154,12 @@ public sealed class FeedServerIntegrationTests
         Assert.Equal(body, result.StructuredContent.Value.GetProperty("body").GetString());
 
         var history = await mcp.CallToolAsync("get_messages", cancellationToken: deadline.Token);
-        Assert.Equal(new[] { command, reply }, history.StructuredContent!.Value.GetProperty("messages")
-            .EnumerateArray().Select(message => message.GetProperty("body").GetString()));
+        var messages = history.StructuredContent!.Value.GetProperty("messages");
+        Assert.Equal(2, messages.GetArrayLength());
+        Assert.Equal(command, messages[0].GetProperty("body").GetString());
+        Assert.Equal(gzip, messages[1].GetProperty("bodyOmitted").GetBoolean());
+        Assert.Equal(bytes.Length, messages[1].GetProperty("byteLength").GetInt64());
+        Assert.Equal(gzip ? null : reply, messages[1].GetProperty("body").GetString());
     }
 
     private static WebApplicationFactory<FeedServer.Program> CreateFeedFactory()
